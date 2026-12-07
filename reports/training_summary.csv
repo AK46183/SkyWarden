@@ -1,0 +1,7 @@
+metric,best_model,val_rmse,naive_val_rmse,test_rmse,naive_test_rmse,registry
+aqi,random_forest,19.4841,27.9607,42.6659,45.1614,registered new model
+temp_c,ridge,1.0939,1.3255,1.289,1.0726,registered new model
+precip_mm,ridge,0.0113,0.0,0.0139,0.0097,registered new model
+humidity,ridge,8.4793,9.7021,7.6639,10.7199,registered new model
+uv_index,random_forest,0.1119,0.1733,0.1675,0.2114,registered new model
+wind_speed,rf_delta,2.6038,3.4376,1.7526,2.2684,registered new model
