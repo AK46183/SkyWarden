@@ -1,0 +1,37 @@
+name: Hourly ingestion
+
+on:
+  schedule:
+    - cron: "5 * * * *"      # every hour at minute 5 (UTC)
+  workflow_dispatch:          # lets you run it manually from the Actions tab
+
+concurrency:
+  group: hourly-ingestion
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch data, build features, upsert to Hopsworks (3 attempts)
+        env:
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+        run: |
+          for i in 1 2 3; do
+            python src/ingest_hourly.py && exit 0
+            echo "Attempt $i failed, retrying in 60s"
+            sleep 60
+          done
+          exit 1
