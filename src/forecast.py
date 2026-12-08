@@ -1,0 +1,109 @@
+"""Step 14: Forecast engine (the core of the Forecast Agent).
+For the latest hour it loads the best registered model of every metric, predicts the value
+24h ahead, adds a 90% prediction interval (Forecast Trust Engine) and writes everything to the
+Forecast Ledger feature group in Hopsworks.
+
+  python src/forecast.py          # Hopsworks: features + Model Registry -> Forecast Ledger
+  python src/forecast.py --csv    # local test: trains quickly on the CSV, prints, no ledger
+"""
+import argparse
+import os
+
+import joblib
+import numpy as np
+import pandas as pd
+
+from training_pipeline import METRICS, NON_NEGATIVE, read_features, train_all
+
+LEDGER_NAME, LEDGER_VERSION = "forecast_ledger", 1
+INTERVAL = (0.05, 0.95)  # 90% prediction interval
+
+
+def forecast_metric(model, latest, calib, metric):
+    """Point forecast + interval from the model's residuals on recent unseen data."""
+    y = calib[f"target_{metric}"].values
+    res = y - model.predict(calib)
+    lo_q, hi_q = np.quantile(res, INTERVAL)
+    pred = float(model.predict(latest)[0])
+    lower, upper = pred + lo_q, pred + hi_q
+    if metric in NON_NEGATIVE:
+        pred, lower, upper = max(pred, 0.0), max(lower, 0.0), max(upper, 0.0)
+    return {"forecast": pred, "lower": float(lower), "upper": float(upper),
+            "hist_mae": float(np.mean(np.abs(res))), "calib_rows": int(len(res))}
+
+
+def split_latest_and_calib(df):
+    tcols = [c for c in df.columns if c.startswith("target_")]
+    latest = df.iloc[[-1]]                                   # newest hour: no target yet
+    lab = df.dropna(subset=tcols).reset_index(drop=True)
+    calib = lab.iloc[int(len(lab) * 0.85):]                  # most recent, unseen by training
+    return latest, calib
+
+
+def build_forecasts(df, registered):
+    """registered: {metric: dict(model, name, version, val_rmse, naive_val_rmse, beats_naive)}"""
+    latest, calib = split_latest_and_calib(df)
+    origin = pd.Timestamp(latest["time"].iloc[0])
+    now = pd.Timestamp.now(tz="Asia/Karachi").tz_localize(None)
+    age_h = round((now - origin).total_seconds() / 3600, 1)
+    rows = []
+    for m in METRICS:
+        r = registered[m]
+        f = forecast_metric(r["model"], latest, calib, m)
+        rows.append({"issued_at": origin, "target_time": origin + pd.Timedelta(hours=24),
+                     "metric": m, **f,
+                     "model_name": r["name"], "model_version": int(r["version"]),
+                     "val_rmse": float(r["val_rmse"]), "naive_val_rmse": float(r["naive_val_rmse"]),
+                     "beats_naive": int(r["beats_naive"]), "data_age_hours": float(age_h)})
+    return pd.DataFrame(rows)
+
+
+def load_registered(mr):
+    out = {}
+    for m in METRICS:
+        meta = mr.get_best_model(f"skywarden_{m}", "val_rmse", "min")
+        path = meta.download()
+        tm = meta.training_metrics
+        pkl = next(os.path.join(d, f) for d, _, fs_ in os.walk(path) for f in fs_ if f == "model.pkl")
+        out[m] = {"model": joblib.load(pkl),
+                  "name": meta.description.split("(")[-1].rstrip(")"),
+                  "version": meta.version, "val_rmse": tm["val_rmse"],
+                  "naive_val_rmse": tm["naive_val_rmse"], "beats_naive": tm["beats_naive"]}
+    return out
+
+
+def write_ledger(project, df):
+    fg = project.get_feature_store().get_or_create_feature_group(
+        name=LEDGER_NAME, version=LEDGER_VERSION,
+        description="Forecast Ledger: every forecast made (time, metric, forecast, interval, model)",
+        primary_key=["issued_at", "metric"], event_time="issued_at", stream=True)
+    fg.insert(df)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--csv", action="store_true")
+    args = ap.parse_args()
+
+    df, project = read_features(args.csv)
+    if args.csv:
+        res = train_all(df)
+        registered = {m: {"model": r["model"], "name": r["name"], "version": 0,
+                          "val_rmse": r["val"]["rmse"], "naive_val_rmse": r["naive_val"]["rmse"],
+                          "beats_naive": r["val"]["rmse"] < r["naive_val"]["rmse"]}
+                      for m, r in res.items()}
+    else:
+        registered = load_registered(project.get_model_registry())
+
+    out = build_forecasts(df, registered)
+    pd.set_option("display.width", 140)
+    print("\nForecast issued from", out["issued_at"].iloc[0], "-> valid for", out["target_time"].iloc[0])
+    print(out[["metric", "forecast", "lower", "upper", "hist_mae", "model_name",
+               "model_version", "beats_naive"]].round(2).to_string(index=False))
+    if project:
+        write_ledger(project, out)
+        print(f"\nWrote {len(out)} rows to '{LEDGER_NAME}' v{LEDGER_VERSION}")
+
+
+if __name__ == "__main__":
+    main()
