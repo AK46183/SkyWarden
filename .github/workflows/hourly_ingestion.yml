@@ -1,18 +1,27 @@
-name: Hourly ingestion
+name: Hourly pipeline
 
 on:
   schedule:
     - cron: "5 * * * *"      # every hour at minute 5 (UTC)
-  workflow_dispatch:          # lets you run it manually from the Actions tab
+  workflow_dispatch:          # run it manually from the Actions tab
+
+permissions:
+  contents: write             # lets the Drift Agent start the training workflow
+  issues: write               # lets the Drift Agent alert the team with an issue
 
 concurrency:
-  group: hourly-ingestion
+  group: hourly-pipeline
   cancel-in-progress: false
 
 jobs:
-  ingest:
+  pipeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
@@ -24,13 +33,22 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Fetch data, build features, upsert to Hopsworks (3 attempts)
-        env:
-          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
-          HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+      - name: 1. Ingest data and upsert features (3 attempts)
         run: |
           for i in 1 2 3; do
             python src/ingest_hourly.py && exit 0
+            echo "Attempt $i failed, retrying in 60s"
+            sleep 60
+          done
+          exit 1
+
+      - name: Wait for Hopsworks to finish writing the new features
+        run: sleep 150
+
+      - name: 2. Run the four agents (forecast, alert, report, drift)
+        run: |
+          for i in 1 2; do
+            python src/graph.py && exit 0
             echo "Attempt $i failed, retrying in 60s"
             sleep 60
           done
