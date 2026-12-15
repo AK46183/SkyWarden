@@ -11,8 +11,8 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from agents import alert_agent, report_agent
-from forecast import build_forecasts
-from training_pipeline import read_features, train_all
+from forecast import build_forecasts, csv_registered
+from training_pipeline import read_features
 
 load_dotenv()
 
@@ -26,11 +26,7 @@ def latest_ledger(project):
 
 def csv_forecasts():
     df, _ = read_features(True)
-    res = train_all(df)
-    reg = {m: {"model": r["model"], "name": r["name"], "version": 0, "val_rmse": r["val"]["rmse"],
-               "naive_val_rmse": r["naive_val"]["rmse"], "beats_naive": r["val"]["rmse"] < r["naive_val"]["rmse"]}
-           for m, r in res.items()}
-    return build_forecasts(df, reg)
+    return build_forecasts(df, csv_registered(df))
 
 
 def write(project, name, version, df, pk, event_time):

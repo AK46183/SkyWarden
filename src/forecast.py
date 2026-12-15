@@ -13,6 +13,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
+import extra_metrics
 from training_pipeline import METRICS, NON_NEGATIVE, read_features, train_all
 
 LEDGER_NAME, LEDGER_VERSION = "forecast_ledger", 1
@@ -67,7 +68,30 @@ def build_forecasts(df, registered):
                      "val_rmse": float(f["calib_rmse"]),            # usual error of the forecaster actually used
                      "naive_val_rmse": float(f["calib_naive_rmse"]),
                      "beats_naive": int(used), "data_age_hours": float(age_h)})
+    for m in ("wind_dir", "rain_prob"):
+        if m not in registered:
+            continue
+        r = registered[m]
+        f = extra_metrics.forecast_extra(m, r["model"], latest, calib)
+        used = f.pop("used_model")
+        rows.append({"issued_at": origin, "target_time": origin + pd.Timedelta(hours=24), "metric": m,
+                     **{k: v for k, v in f.items() if k not in ("calib_rmse", "calib_naive_rmse")},
+                     "model_name": r["name"] if used else ("current_direction" if m == "wind_dir" else "climatology"),
+                     "model_version": int(r["version"]) if used else 0,
+                     "val_rmse": float(f["calib_rmse"]), "naive_val_rmse": float(f["calib_naive_rmse"]),
+                     "beats_naive": int(used), "data_age_hours": float(age_h)})
     return pd.DataFrame(rows)
+
+
+def csv_registered(df):
+    """Local test helper: train everything on the CSV and return it in the 'registered' format."""
+    res = train_all(df)
+    reg = {m: {"model": r["model"], "name": r["name"], "version": 0, "val_rmse": r["val"]["rmse"],
+               "naive_val_rmse": r["naive_val"]["rmse"], "beats_naive": r["val"]["rmse"] < r["naive_val"]["rmse"]}
+           for m, r in res.items()}
+    for k, r in extra_metrics.train_extras(df).items():
+        reg[k] = {"model": r["model"], "name": r["name"], "version": 0}
+    return reg
 
 
 def load_registered(mr):
@@ -81,6 +105,7 @@ def load_registered(mr):
                   "name": meta.description.split("(")[-1].rstrip(")"),
                   "version": meta.version, "val_rmse": tm["val_rmse"],
                   "naive_val_rmse": tm["naive_val_rmse"], "beats_naive": tm["beats_naive"]}
+    out.update(extra_metrics.load_extras(mr))
     return out
 
 
@@ -99,11 +124,7 @@ def main():
 
     df, project = read_features(args.csv)
     if args.csv:
-        res = train_all(df)
-        registered = {m: {"model": r["model"], "name": r["name"], "version": 0,
-                          "val_rmse": r["val"]["rmse"], "naive_val_rmse": r["naive_val"]["rmse"],
-                          "beats_naive": r["val"]["rmse"] < r["naive_val"]["rmse"]}
-                      for m, r in res.items()}
+        registered = csv_registered(df)
     else:
         registered = load_registered(project.get_model_registry())
 

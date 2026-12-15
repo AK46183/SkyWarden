@@ -5,3 +5,5 @@ precip_mm,ridge_delta,0.0063,0.0,0.1183,0.136,kept current (same-validation rmse
 humidity,rf_delta,8.4782,8.7298,7.596,7.0452,registered new model
 uv_index,random_forest,0.1407,0.1433,0.1548,0.1552,registered new model
 wind_speed,rf_delta,2.2393,2.4097,2.389,2.5923,kept current (same-validation rmse 2.236 <= new 2.239)
+wind_dir,ridge,76.6822,62.7458,47.9263,39.7521,registered new model
+rain_prob,logreg,0.0,0.0001,0.0362,0.0356,registered new model

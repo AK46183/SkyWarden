@@ -16,8 +16,8 @@ from langgraph.graph import END, StateGraph
 
 import drift
 from agents import alert_agent, report_agent
-from forecast import build_forecasts, load_registered, write_ledger
-from training_pipeline import read_features, train_all
+from forecast import build_forecasts, csv_registered, load_registered, write_ledger
+from training_pipeline import read_features
 
 load_dotenv()
 KHI = "Asia/Karachi"
@@ -64,10 +64,7 @@ def build_graph(ctx: Ctx):
     # ---------------- Forecast Agent
     def forecast_node(state):
         if ctx.project is None:
-            res = train_all(ctx.features)
-            reg = {m: {"model": r["model"], "name": r["name"], "version": 0, "val_rmse": r["val"]["rmse"],
-                       "naive_val_rmse": r["naive_val"]["rmse"],
-                       "beats_naive": r["val"]["rmse"] < r["naive_val"]["rmse"]} for m, r in res.items()}
+            reg = csv_registered(ctx.features)
         else:
             reg = load_registered(ctx.project.get_model_registry())
         f = build_forecasts(ctx.features, reg)

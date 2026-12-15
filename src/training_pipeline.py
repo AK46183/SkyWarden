@@ -19,6 +19,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+import extra_metrics
 from model_utils import ForecastModel
 
 FG_NAME, FG_VERSION = "weather_features_multan", 2
@@ -150,14 +151,21 @@ def main():
 
     df, project = read_features(args.csv)
     results = train_all(df)
+    extras = extra_metrics.train_extras(df)
 
     rows = []
     status = register(project, results) if project else {}
+    if project:
+        status.update(extra_metrics.register_extras(project, extras))
     for m, r in results.items():
         rows.append({"metric": m, "best_model": r["name"],
                      "val_rmse": r["val"]["rmse"], "naive_val_rmse": r["naive_val"]["rmse"],
                      "test_rmse": r["test"]["rmse"], "naive_test_rmse": r["naive_test"]["rmse"],
                      "registry": status.get(m, "skipped (--csv)")})
+    for k, r in extras.items():
+        rows.append({"metric": k, "best_model": r["name"], "val_rmse": r["val"], "naive_val_rmse": r["baseline_val"],
+                     "test_rmse": r["test"], "naive_test_rmse": r["baseline_test"],
+                     "registry": status.get(k, "skipped (--csv)")})
     os.makedirs("reports", exist_ok=True)
     pd.DataFrame(rows).round(4).to_csv("reports/training_summary.csv", index=False)
     print("\nRegistry:", status if status else "skipped")
