@@ -4,7 +4,7 @@ import uuid
 
 import pandas as pd
 
-from alert_rules import AUDIENCES, UNITS, aqi_category, evaluate_hazards, template_alert
+from alert_rules import AUDIENCES, UNITS, aqi_category, compass, evaluate_hazards, template_alert
 from llm_client import NUM, call_llm, grounded, mark_last
 
 LOCATION = "Multan"
@@ -70,9 +70,12 @@ def template_report(f, hazards):
     s = (f"Weather outlook for {LOCATION}, next 24 hours. Temperatures are expected near {g('temp_c').forecast:.0f}°C "
          f"with humidity around {g('humidity').forecast:.0f}%. Air quality is forecast at an AQI of about "
          f"{aqi.forecast:.0f} ({aqi_category(aqi.forecast).lower()}). ")
-    s += (f"Rain is expected, about {g('precip_mm').forecast:.1f} mm. " if g("precip_mm").forecast >= 0.1
-          else "No significant rain is expected. ")
-    s += (f"Winds should reach about {g('wind_speed').forecast:.0f} km/h and the UV index about "
+    has = set(f["metric"])
+    chance = f" (chance of rain about {g('rain_prob').forecast:.0f}%)" if "rain_prob" in has else ""
+    s += (f"Rain is expected, about {g('precip_mm').forecast:.1f} mm{chance}. " if g("precip_mm").forecast >= 0.1
+          else "No significant rain is expected" + (f", chance of rain about {g('rain_prob').forecast:.0f}%. " if "rain_prob" in has else ". "))
+    wind_from = f", from the {compass(g('wind_dir').forecast)}" if "wind_dir" in has else ""
+    s += (f"Winds should reach about {g('wind_speed').forecast:.0f} km/h{wind_from} and the UV index about "
           f"{g('uv_index').forecast:.0f}. ")
     if hazards:
         s += "Active alerts: " + ", ".join(h["label"] for h in hazards) + "."
@@ -87,7 +90,7 @@ def report_agent(forecasts, hazards, log, api_key):
     prompt = (
         f"Write a short news-style weather report (max 110 words) for {LOCATION} covering the next 24 hours. "
         f"Use ONLY these forecast values (units: aqi=AQI, temp_c=°C, humidity=%, precip_mm=mm, wind_speed=km/h, "
-        f"uv_index=index):\n{json.dumps(table)}\nActive alerts: {json.dumps([h['label'] for h in hazards])}\n"
+        f"uv_index=index, wind_dir=degrees from north, rain_prob=% chance):\n{json.dumps(table)}\nActive alerts: {json.dumps([h['label'] for h in hazards])}\n"
         "Do not use any number that is not listed. Do not mention dates. Plain text only."
     )
     allowed = [24]

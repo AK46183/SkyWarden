@@ -20,12 +20,13 @@ RULES = [
     ("precip_mm", "high", 2.5, 1, "Rain", "rain"),
     ("precip_mm", "high", 10, 2, "Heavy rain", "rain"),
     ("precip_mm", "high", 30, 3, "Extreme rain", "rain"),
+    ("rain_prob", "high", 60, 1, "Rain likely", "rainprob"),
     ("wind_speed", "high", 30, 1, "Windy", "wind"),
     ("wind_speed", "high", 50, 2, "Strong wind", "wind"),
     ("wind_speed", "high", 75, 3, "Damaging wind", "wind"),
 ]
 
-UNITS = {"aqi": "", "temp_c": "°C", "uv_index": "", "humidity": "%", "precip_mm": " mm", "wind_speed": " km/h"}
+UNITS = {"rain_prob": "%", "wind_dir": " deg", "aqi": "", "temp_c": "°C", "uv_index": "", "humidity": "%", "precip_mm": " mm", "wind_speed": " km/h"}
 
 ADVICE = {  # family -> audience -> text
     "air": {
@@ -63,6 +64,11 @@ ADVICE = {  # family -> audience -> text
         "sensitive": "Older adults should take care on wet surfaces and avoid unnecessary travel.",
         "workers": "Outdoor workers should plan for wet conditions, secure equipment and avoid exposed electrical work.",
     },
+    "rainprob": {
+        "public": "Rain is likely (chance about {value:.0f}%). Carry an umbrella and allow extra travel time.",
+        "sensitive": "Older adults should take care on wet surfaces and avoid unnecessary travel.",
+        "workers": "Outdoor workers should plan for possible rain and keep equipment covered.",
+    },
     "wind": {
         "public": "Strong wind is forecast (about {value:.0f} km/h). Secure loose objects outdoors.",
         "sensitive": "People with breathing problems should avoid dusty, windy areas.",
@@ -71,6 +77,11 @@ ADVICE = {  # family -> audience -> text
 }
 
 AUDIENCES = ["public", "sensitive", "workers"]
+
+
+def compass(deg):
+    names = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+    return names[int(((deg % 360) + 22.5) // 45) % 8]
 
 
 def aqi_category(v):
