@@ -1,5 +1,16 @@
-"""Step 9: train + compare naive baseline, Ridge, RandomForest (+ delta variants) on all 6 metrics.
-Time-based split: first 70% train, next 15% validation, last 15% test."""
+"""Step 11: training pipeline.
+For every metric: train candidate models, pick the best on VALIDATION RMSE, compare with the
+naive baseline, and register it in the Hopsworks Model Registry only if it beats the model
+that is currently registered.
+
+  python src/training_pipeline.py            # read features from Hopsworks + register models
+  python src/training_pipeline.py --csv      # local test: read data/features_multan.csv, no registry
+"""
+import argparse
+import json
+import os
+
+import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
@@ -8,68 +19,130 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-DATA = "data/features_multan.csv"
+from model_utils import ForecastModel
+
+FG_NAME, FG_VERSION = "weather_features_multan", 2
+CSV_PATH = "data/features_multan.csv"
 METRICS = ["aqi", "temp_c", "precip_mm", "humidity", "uv_index", "wind_speed"]
+NON_NEGATIVE = {"precip_mm", "uv_index", "wind_speed"}
 
 
-def scores(y, p):
+def read_features(use_csv):
+    if use_csv:
+        df = pd.read_csv(CSV_PATH, parse_dates=["time"])
+        project = None
+    else:
+        import hopsworks
+        from dotenv import load_dotenv
+        load_dotenv()
+        project = hopsworks.login(api_key_value=os.getenv("HOPSWORKS_API_KEY"),
+                                  project=os.getenv("HOPSWORKS_PROJECT"))
+        fg = project.get_feature_store().get_feature_group(FG_NAME, version=FG_VERSION)
+        df = fg.read()
+        df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
+    return df.sort_values("time").reset_index(drop=True), project
+
+
+def metrics_of(y, p):
+    return {"rmse": float(np.sqrt(mean_squared_error(y, p))),
+            "mae": float(mean_absolute_error(y, p)),
+            "r2": float(r2_score(y, p))}
+
+
+def candidates(features, metric):
+    lag = metric  # delta models learn the change vs the CURRENT value (= the value 24h before the target time)
+    clip = 0 if metric in NON_NEGATIVE else None
+    rf = lambda: RandomForestRegressor(n_estimators=200, max_depth=12, min_samples_leaf=3,
+                                       n_jobs=-1, random_state=42)
+    ridge = lambda: make_pipeline(StandardScaler(), Ridge(alpha=10.0))
     return {
-        "RMSE": float(np.sqrt(mean_squared_error(y, p))),
-        "MAE": float(mean_absolute_error(y, p)),
-        "R2": float(r2_score(y, p)),
+        "ridge": ForecastModel(ridge(), features, None, clip),
+        "ridge_delta": ForecastModel(ridge(), features, lag, clip),
+        "random_forest": ForecastModel(rf(), features, None, clip),
+        "rf_delta": ForecastModel(rf(), features, lag, clip),
     }
 
 
-def main():
-    df = pd.read_csv(DATA, parse_dates=["time"]).sort_values("time")
-    target_cols = [c for c in df.columns if c.startswith("target_")]
-    feature_cols = [c for c in df.columns if c not in target_cols + ["time"]]
-    df = df.dropna(subset=target_cols).reset_index(drop=True)  # drop forecast-only rows
-
-    n = len(df)
+def train_all(df):
+    """Returns {metric: dict(best model, name, val/test scores, naive scores)} -- no registry here."""
+    tcols = [c for c in df.columns if c.startswith("target_")]
+    features = [c for c in df.columns if c not in tcols + ["time"]]
+    lab = df.dropna(subset=tcols).reset_index(drop=True)
+    n = len(lab)
     i_val, i_test = int(n * 0.70), int(n * 0.85)
-    train, val, test = df.iloc[:i_val], df.iloc[i_val:i_test], df.iloc[i_test:]
-    print(f"Rows: train={len(train)} val={len(val)} test={len(test)} | features={len(feature_cols)}")
+    train, val, test = lab.iloc[:i_val], lab.iloc[i_val:i_test], lab.iloc[i_test:]
+    print(f"Rows: train={len(train)} val={len(val)} test={len(test)} | features={len(features)}")
 
-    rows = []
+    out = {}
     for m in METRICS:
         tgt = f"target_{m}"
-        models = {
-            "naive_24h": None,
-            "ridge": make_pipeline(StandardScaler(), Ridge(alpha=10.0)),
-            "random_forest": RandomForestRegressor(
-                n_estimators=200, max_depth=12, min_samples_leaf=3, n_jobs=-1, random_state=42
-            ),
-            # "delta" variants learn the change vs the value 24h ago (removes seasonal trend)
-            "ridge_delta": make_pipeline(StandardScaler(), Ridge(alpha=10.0)),
-            "rf_delta": RandomForestRegressor(
-                n_estimators=200, max_depth=12, min_samples_leaf=3, n_jobs=-1, random_state=42
-            ),
-        }
-        for name, model in models.items():
-            for split_name, part in [("val", val), ("test", test)]:
-                if model is None:
-                    pred = part[f"{m}_lag24"].values
-                else:
-                    delta = name.endswith("_delta")
-                    if split_name == "val":
-                        y_fit = train[tgt] - train[f"{m}_lag24"] if delta else train[tgt]
-                        model.fit(train[feature_cols], y_fit)
-                    pred = model.predict(part[feature_cols])
-                    if delta:
-                        pred = pred + part[f"{m}_lag24"].values
-                    if m in ("precip_mm", "uv_index", "wind_speed"):
-                        pred = np.clip(pred, 0, None)
-                rows.append({"metric": m, "model": name, "split": split_name,
-                             **scores(part[tgt], pred)})
-    res = pd.DataFrame(rows)
-    res.to_csv("reports/metrics_ml.csv", index=False)
+        naive_val = metrics_of(val[tgt], val[m])   # naive: value 24h before the target time = current value
+        naive_test = metrics_of(test[tgt], test[m])
+        best = None
+        for name, model in candidates(features, m).items():
+            model.fit(train, train[tgt])
+            v = metrics_of(val[tgt], model.predict(val))
+            if best is None or v["rmse"] < best["val"]["rmse"]:
+                best = {"name": name, "model": model, "val": v,
+                        "test": metrics_of(test[tgt], model.predict(test))}
+        best["naive_val"], best["naive_test"] = naive_val, naive_test
+        best["features"] = features
+        out[m] = best
+        flag = "beats naive" if best["val"]["rmse"] < naive_val["rmse"] else "naive is better"
+        print(f"  {m:10s} best={best['name']:14s} val_rmse={best['val']['rmse']:.3f} "
+              f"(naive {naive_val['rmse']:.3f}) test_rmse={best['test']['rmse']:.3f} -> {flag}")
+    return out
 
-    pd.set_option("display.width", 120)
-    out = res[res.split == "test"].pivot(index="metric", columns="model", values="RMSE").round(3)
-    print("\nTEST RMSE (lower is better):\n", out)
-    r2 = res[res.split == "test"].pivot(index="metric", columns="model", values="R2").round(3)
-    print("\nTEST R2 (higher is better):\n", r2)
+
+def register(project, results):
+    mr = project.get_model_registry()
+    status = {}
+    for m, r in results.items():
+        name = f"skywarden_{m}"
+        try:
+            current = mr.get_best_model(name, "val_rmse", "min")
+        except Exception:
+            current = None
+        cur_rmse = current.training_metrics.get("val_rmse") if current else None
+        if cur_rmse is not None and r["val"]["rmse"] >= float(cur_rmse):
+            status[m] = f"kept current (val_rmse {float(cur_rmse):.3f} <= new {r['val']['rmse']:.3f})"
+            continue
+        folder = os.path.join("models", name)
+        os.makedirs(folder, exist_ok=True)
+        joblib.dump(r["model"], os.path.join(folder, "model.pkl"))
+        with open(os.path.join(folder, "features.json"), "w") as f:
+            json.dump({"features": r["features"], "model_type": r["name"]}, f)
+        model = mr.sklearn.create_model(
+            name=name,
+            metrics={"val_rmse": r["val"]["rmse"], "val_mae": r["val"]["mae"], "val_r2": r["val"]["r2"],
+                     "test_rmse": r["test"]["rmse"], "test_r2": r["test"]["r2"],
+                     "naive_val_rmse": r["naive_val"]["rmse"],
+                     "beats_naive": float(r["val"]["rmse"] < r["naive_val"]["rmse"])},
+            description=f"SkyWarden 24h-ahead {m} forecast ({r['name']})",
+        )
+        model.save(folder)
+        status[m] = "registered new model"
+    return status
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--csv", action="store_true", help="local test: use CSV, skip Model Registry")
+    args = ap.parse_args()
+
+    df, project = read_features(args.csv)
+    results = train_all(df)
+
+    rows = []
+    status = register(project, results) if project else {}
+    for m, r in results.items():
+        rows.append({"metric": m, "best_model": r["name"],
+                     "val_rmse": r["val"]["rmse"], "naive_val_rmse": r["naive_val"]["rmse"],
+                     "test_rmse": r["test"]["rmse"], "naive_test_rmse": r["naive_test"]["rmse"],
+                     "registry": status.get(m, "skipped (--csv)")})
+    os.makedirs("reports", exist_ok=True)
+    pd.DataFrame(rows).round(4).to_csv("reports/training_summary.csv", index=False)
+    print("\nRegistry:", status if status else "skipped")
 
 
 if __name__ == "__main__":
