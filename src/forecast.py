@@ -20,16 +20,25 @@ INTERVAL = (0.05, 0.95)  # 90% prediction interval
 
 
 def forecast_metric(model, latest, calib, metric):
-    """Point forecast + interval from the model's residuals on recent unseen data."""
+    """Champion/challenger on recent unseen rows: use the registered model only if it beats the naive
+    baseline (value 24h before the target time = current value); otherwise forecast with the naive baseline.
+    The prediction interval comes from the residuals of whichever forecaster is used."""
     y = calib[f"target_{metric}"].values
-    res = y - model.predict(calib)
+    p_model, p_naive = model.predict(calib), calib[metric].values
+    rm_model = float(np.sqrt(np.mean((y - p_model) ** 2)))
+    rm_naive = float(np.sqrt(np.mean((y - p_naive) ** 2)))
+    use_model = rm_model < rm_naive
+    predict = model.predict if use_model else (lambda d: d[metric].values)
+    res = y - predict(calib)
     lo_q, hi_q = np.quantile(res, INTERVAL)
-    pred = float(model.predict(latest)[0])
+    pred = float(predict(latest)[0])
     lower, upper = pred + lo_q, pred + hi_q
     if metric in NON_NEGATIVE:
         pred, lower, upper = max(pred, 0.0), max(lower, 0.0), max(upper, 0.0)
     return {"forecast": pred, "lower": float(lower), "upper": float(upper),
-            "hist_mae": float(np.mean(np.abs(res))), "calib_rows": int(len(res))}
+            "hist_mae": float(np.mean(np.abs(res))), "calib_rows": int(len(res)),
+            "used_model": use_model, "calib_rmse": min(rm_model, rm_naive) if use_model else rm_naive,
+            "calib_naive_rmse": rm_naive}
 
 
 def split_latest_and_calib(df):
@@ -50,11 +59,14 @@ def build_forecasts(df, registered):
     for m in METRICS:
         r = registered[m]
         f = forecast_metric(r["model"], latest, calib, m)
+        used = f.pop("used_model")
         rows.append({"issued_at": origin, "target_time": origin + pd.Timedelta(hours=24),
-                     "metric": m, **f,
-                     "model_name": r["name"], "model_version": int(r["version"]),
-                     "val_rmse": float(r["val_rmse"]), "naive_val_rmse": float(r["naive_val_rmse"]),
-                     "beats_naive": int(r["beats_naive"]), "data_age_hours": float(age_h)})
+                     "metric": m, **{k: v for k, v in f.items() if k not in ("calib_rmse", "calib_naive_rmse")},
+                     "model_name": r["name"] if used else "naive_24h",
+                     "model_version": int(r["version"]) if used else 0,
+                     "val_rmse": float(f["calib_rmse"]),            # usual error of the forecaster actually used
+                     "naive_val_rmse": float(f["calib_naive_rmse"]),
+                     "beats_naive": int(used), "data_age_hours": float(age_h)})
     return pd.DataFrame(rows)
 
 

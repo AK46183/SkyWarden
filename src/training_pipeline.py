@@ -50,7 +50,7 @@ def metrics_of(y, p):
 
 
 def candidates(features, metric):
-    lag = f"{metric}_lag24"
+    lag = metric  # delta models learn the change vs the CURRENT value (= the value 24h before the target time)
     clip = 0 if metric in NON_NEGATIVE else None
     rf = lambda: RandomForestRegressor(n_estimators=200, max_depth=12, min_samples_leaf=3,
                                        n_jobs=-1, random_state=42)
@@ -76,8 +76,8 @@ def train_all(df):
     out = {}
     for m in METRICS:
         tgt = f"target_{m}"
-        naive_val = metrics_of(val[tgt], val[f"{m}_lag24"])
-        naive_test = metrics_of(test[tgt], test[f"{m}_lag24"])
+        naive_val = metrics_of(val[tgt], val[m])   # naive: value 24h before the target time = current value
+        naive_test = metrics_of(test[tgt], test[m])
         best = None
         for name, model in candidates(features, m).items():
             model.fit(train, train[tgt])
@@ -87,11 +87,25 @@ def train_all(df):
                         "test": metrics_of(test[tgt], model.predict(test))}
         best["naive_val"], best["naive_test"] = naive_val, naive_test
         best["features"] = features
+        best["val_df"] = val
         out[m] = best
         flag = "beats naive" if best["val"]["rmse"] < naive_val["rmse"] else "naive is better"
         print(f"  {m:10s} best={best['name']:14s} val_rmse={best['val']['rmse']:.3f} "
               f"(naive {naive_val['rmse']:.3f}) test_rmse={best['test']['rmse']:.3f} -> {flag}")
     return out
+
+
+def current_model_val_rmse(current, r, metric):
+    """Re-score the currently registered model on TODAY's validation rows (same rows as the new model)."""
+    try:
+        path = current.download()
+        pkl = next(os.path.join(d, f) for d, _, fs_ in os.walk(path) for f in fs_ if f == "model.pkl")
+        model = joblib.load(pkl)
+        pred = model.predict(r["val_df"])
+        return float(np.sqrt(mean_squared_error(r["val_df"][f"target_{metric}"], pred)))
+    except Exception as e:
+        print(f"  could not re-score current {metric} model ({repr(e)[:80]}); using its stored val_rmse")
+        return None
 
 
 def register(project, results):
@@ -103,9 +117,13 @@ def register(project, results):
             current = mr.get_best_model(name, "val_rmse", "min")
         except Exception:
             current = None
-        cur_rmse = current.training_metrics.get("val_rmse") if current else None
+        cur_rmse = None
+        if current:
+            cur_rmse = current_model_val_rmse(current, r, m)
+            if cur_rmse is None:
+                cur_rmse = current.training_metrics.get("val_rmse")
         if cur_rmse is not None and r["val"]["rmse"] >= float(cur_rmse):
-            status[m] = f"kept current (val_rmse {float(cur_rmse):.3f} <= new {r['val']['rmse']:.3f})"
+            status[m] = f"kept current (same-validation rmse {float(cur_rmse):.3f} <= new {r['val']['rmse']:.3f})"
             continue
         folder = os.path.join("models", name)
         os.makedirs(folder, exist_ok=True)
