@@ -23,7 +23,7 @@ def _parse_json(text):
 
 
 # ---------------------------------------------------------------- Alert Agent
-def alert_agent(forecasts, log, api_key):
+def alert_agent(forecasts, log, api_key, reasons=None):
     issued_at = pd.Timestamp(forecasts["issued_at"].iloc[0])
     hazards = evaluate_hazards(forecasts)               # deterministic rules decide WHAT is a hazard
     if not hazards:
@@ -56,8 +56,9 @@ def alert_agent(forecasts, log, api_key):
             else:
                 rejected = True
         for a in AUDIENCES:
+            why = (" " + reasons[h["metric"]]) if reasons and reasons.get(h["metric"]) else ""
             rows.append(_out(issued_at, "alert", h["metric"], h["severity"], a,
-                             f"{h['label']}: {msg[a]}", source))
+                             f"{h['label']}: {msg[a]}{why}", source))
     if rejected:
         mark_last(log, "alert_agent", "rejected_ungrounded", "LLM text contained numbers not in the forecast")
     return rows, hazards
@@ -84,7 +85,7 @@ def template_report(f, hazards):
     return s
 
 
-def report_agent(forecasts, hazards, log, api_key):
+def report_agent(forecasts, hazards, log, api_key, reasons=None):
     issued_at = pd.Timestamp(forecasts["issued_at"].iloc[0])
     table = forecasts[["metric", "forecast", "lower", "upper"]].round(1).to_dict("records")
     prompt = (
@@ -109,4 +110,7 @@ def report_agent(forecasts, hazards, log, api_key):
             text, source = reply.strip(), "llm"
         else:
             mark_last(log, "report_agent", "rejected_ungrounded", f"number not in forecast: {bad}")
+    if reasons:   # deterministic SHAP explanation, added AFTER the grounding check (it is built from SHAP values)
+        why = " ".join(reasons[h["metric"]] for h in hazards[:2] if reasons.get(h["metric"]))
+        text = f"{text} {why}".strip()
     return _out(issued_at, "report", "all", max([h["severity"] for h in hazards], default=0), "news", text, source)

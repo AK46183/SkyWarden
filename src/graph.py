@@ -15,9 +15,10 @@ from dotenv import load_dotenv
 from langgraph.graph import END, StateGraph
 
 import drift
+import explain
 from agents import alert_agent, report_agent
-from forecast import build_forecasts, csv_registered, load_registered, write_ledger
-from training_pipeline import read_features
+from forecast import build_forecasts, csv_registered, load_registered, split_latest_and_calib, write_ledger
+from training_pipeline import METRICS, read_features
 
 load_dotenv()
 KHI = "Asia/Karachi"
@@ -32,6 +33,8 @@ class State(TypedDict, total=False):
     action: str
     log: list          # LLM call log (failures included)
     decisions: list    # every agent decision, saved to the feature store
+    reasons: dict      # metric -> SHAP-based 'Why' sentence
+    expl_rows: list    # top SHAP drivers per metric (dashboard)
 
 
 @dataclass
@@ -70,13 +73,33 @@ def build_graph(ctx: Ctx):
         f = build_forecasts(ctx.features, reg)
         if ctx.project is not None:
             write_ledger(ctx.project, f)
+        reasons, expl_rows = {}, []
+        try:                                                       # explanations must never break the pipeline
+            latest, _ = split_latest_and_calib(ctx.features)
+            tcols = [c for c in ctx.features.columns if c.startswith("target_")]
+            lab = ctx.features.dropna(subset=tcols)
+            background = lab.iloc[: int(len(lab) * 0.7)]
+            issued = pd.Timestamp(f["issued_at"].iloc[0])
+            for r in f.itertuples():
+                if r.metric not in METRICS:
+                    continue
+                used = r.model_name != "naive_24h"
+                drv = explain.drivers(reg[r.metric]["model"], latest, background) if used else []
+                reasons[r.metric] = explain.reason_text(r.metric, drv, used)
+                for rank, d in enumerate(drv, 1):
+                    expl_rows.append({"explanation_id": f"{issued:%Y%m%d%H}-{r.metric}-{rank}", "issued_at": issued,
+                                      "metric": r.metric, "rank": rank, "feature": d["feature"], "label": d["label"],
+                                      "shap_value": d["shap"], "feature_value": d["value"]})
+        except Exception as e:
+            _decision(state, "forecast", f"SHAP explanations unavailable: {repr(e)[:100]}")
         _decision(state, "forecast", f"forecast issued {f['issued_at'].iloc[0]}; models " +
                   ", ".join(f"{r.metric}:{r.model_name}v{r.model_version}" for r in f.itertuples()))
-        return {"forecasts": f, "log": [], "decisions": state.get("decisions", [])}
+        return {"forecasts": f, "log": [], "decisions": state.get("decisions", []),
+                "reasons": reasons, "expl_rows": expl_rows}
 
     # ---------------- Alert Agent
     def alert_node(state):
-        rows, hazards = alert_agent(state["forecasts"], state["log"], ctx.api_key)
+        rows, hazards = alert_agent(state["forecasts"], state["log"], ctx.api_key, state.get("reasons"))
         _decision(state, "alert", f"{len(hazards)} hazard(s): " + (", ".join(f"{h['metric']}={h['label']}" for h in hazards) or "none"))
         return {"alert_rows": rows, "hazards": hazards, "decisions": state["decisions"]}
 
@@ -104,7 +127,7 @@ def build_graph(ctx: Ctx):
 
     # ---------------- Weather Report Agent
     def report_node(state):
-        row = report_agent(state["forecasts"], state["hazards"], state["log"], ctx.api_key)
+        row = report_agent(state["forecasts"], state["hazards"], state["log"], ctx.api_key, state.get("reasons"))
         _decision(state, "report", f"report written by {row['source']}")
         return {"report_row": row, "decisions": state["decisions"]}
 
@@ -145,6 +168,8 @@ def build_graph(ctx: Ctx):
                 fs.get_or_create_feature_group(name=name, version=1, primary_key=pk, event_time=et,
                                                stream=True, description=f"SkyWarden {name}").insert(df)
             put("agent_outputs", pd.DataFrame(out), ["output_id"], "issued_at")
+            if state.get("expl_rows"):
+                put("forecast_explanations", pd.DataFrame(state["expl_rows"]), ["explanation_id"], "issued_at")
             if state["log"]:
                 put("agent_call_log", pd.DataFrame(state["log"]), ["call_id"], "logged_at")
             d = pd.DataFrame(state["drift_rows"])

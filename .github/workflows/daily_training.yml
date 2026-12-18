@@ -38,6 +38,13 @@ jobs:
           done
           exit 1
 
+      - name: Compute SHAP importance (dashboard explainability)
+        continue-on-error: true
+        env:
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+        run: python src/explain.py
+
       - name: Save training summary
         if: always()
         uses: actions/upload-artifact@v4
