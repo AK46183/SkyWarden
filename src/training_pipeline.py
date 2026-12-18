@@ -20,7 +20,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 import extra_metrics
-from model_utils import ForecastModel
+from model_utils import ForecastModel, latest_model
 
 FG_NAME, FG_VERSION = "weather_features_multan", 2
 CSV_PATH = "data/features_multan.csv"
@@ -114,10 +114,7 @@ def register(project, results):
     status = {}
     for m, r in results.items():
         name = f"skywarden_{m}"
-        try:
-            current = mr.get_best_model(name, "val_rmse", "min")
-        except Exception:
-            current = None
+        current = latest_model(mr, name)
         cur_rmse = None
         if current:
             cur_rmse = current_model_val_rmse(current, r, m)

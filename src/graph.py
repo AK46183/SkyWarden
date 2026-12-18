@@ -213,6 +213,7 @@ def main():
     if final.get("report_row"):
         print("\nREPORT:", final["report_row"]["text"])
     print("\nDRIFT:", [(r["drift_type"], r["metric"], r["score"], r["drifted"]) for r in final["drift_rows"]])
+    print("MODEL-DRIFT NOTES:", sorted({r.get("note", "") for r in final["drift_rows"] if r["drift_type"] == "model"}))
 
 
 if __name__ == "__main__":

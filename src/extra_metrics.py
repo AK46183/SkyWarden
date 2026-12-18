@@ -8,6 +8,7 @@ import json
 
 import joblib
 import numpy as np
+from model_utils import latest_model
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.pipeline import make_pipeline
@@ -134,10 +135,7 @@ def register_extras(project, extras):
     status = {}
     for key, r in extras.items():
         name = f"skywarden_{key}"
-        try:
-            current = mr.get_best_model(name, "val_score", "min")
-        except Exception:
-            current = None
+        current = latest_model(mr, name)
         cur = None
         if current:
             try:
@@ -168,7 +166,9 @@ def load_extras(mr):
     out = {}
     for key in ["wind_dir", "rain_prob"]:
         try:
-            meta = mr.get_best_model(f"skywarden_{key}", "val_score", "min")
+            meta = latest_model(mr, f"skywarden_{key}")
+            if meta is None:
+                raise RuntimeError("none registered")
             path = meta.download()
             pkl = next(os.path.join(d, f) for d, _, fs_ in os.walk(path) for f in fs_ if f == "model.pkl")
             out[key] = {"model": joblib.load(pkl), "name": meta.description.split("(")[-1].rstrip(")"),

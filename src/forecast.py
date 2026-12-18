@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 import extra_metrics
+from model_utils import latest_model
 from training_pipeline import METRICS, NON_NEGATIVE, read_features, train_all
 
 LEDGER_NAME, LEDGER_VERSION = "forecast_ledger", 1
@@ -97,7 +98,9 @@ def csv_registered(df):
 def load_registered(mr):
     out = {}
     for m in METRICS:
-        meta = mr.get_best_model(f"skywarden_{m}", "val_rmse", "min")
+        meta = latest_model(mr, f"skywarden_{m}")
+        if meta is None:
+            raise RuntimeError(f"no registered model for {m}")
         path = meta.download()
         tm = meta.training_metrics
         pkl = next(os.path.join(d, f) for d, _, fs_ in os.walk(path) for f in fs_ if f == "model.pkl")

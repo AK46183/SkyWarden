@@ -24,3 +24,14 @@ class ForecastModel:
         if self.clip_min is not None:
             pred = np.clip(pred, self.clip_min, None)
         return pred
+
+
+def latest_model(mr, name):
+    """The CHAMPION = the most recently registered version. A new version is only registered when it beat the
+    previous champion on the same validation rows, so 'latest' is always the current best. (Do NOT pick by the
+    stored val_rmse: every version was scored on a different validation window.)"""
+    try:
+        models = mr.get_models(name)
+    except Exception:
+        return None
+    return max(models, key=lambda m: m.version) if models else None
